@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TiggerSmart Controller</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            color: #e0e0e0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+
+        h1 { color: #4db8ff; margin-bottom: 10px; }
+        
+        .status-dot {
+            height: 15px;
+            width: 15px;
+            background-color: #555;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 10px;
+        }
+        .connected { background-color: #00ff00; box-shadow: 0 0 10px #00ff00; }
+
+        .container {
+            background-color: #2d2d2d;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 100%;
+            max-width: 500px;
+            text-align: center;
+        }
+
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            margin: 5px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        .btn-connect { background-color: #007bff; color: white; width: 100%; margin-bottom: 20px;}
+        .btn-connect:hover { background-color: #0056b3; }
+        
+        .btn-send { background-color: #28a745; color: white; }
+        .btn-stop { background-color: #dc3545; color: white; }
+
+        input[type="text"] {
+            width: 70%;
+            padding: 10px;
+            border-radius: 5px;
+            border: 1px solid #555;
+            background-color: #333;
+            color: white;
+            margin-bottom: 10px;
+        }
+
+        #log {
+            margin-top: 20px;
+            background-color: #000;
+            color: #00ff00;
+            font-family: monospace;
+            padding: 10px;
+            height: 200px;
+            overflow-y: scroll;
+            border-radius: 5px;
+            text-align: left;
+            font-size: 14px;
+            white-space: pre-wrap;
+        }
+
+        .control-group { margin: 15px 0; border-top: 1px solid #444; padding-top: 15px; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>TiggerSmart Control</h1>
+        <div style="margin-bottom: 15px;">
+            <span id="statusDot" class="status-dot"></span>
+            <span id="statusText">Disconnected</span>
+        </div>
+
+        <button id="connectBtn" class="btn-connect">🔍 Connect Bluetooth</button>
+
+        <div class="control-group">
+            <h3>Manual Command</h3>
+            <input type="text" id="cmdInput" placeholder="e.g. off 3 on 5 done 10" value="off 1 on 3 done 5">
+            <button class="btn-send" onclick="sendCustomCmd()">Upload Timing</button>
+        </div>
+
+        <div class="control-group">
+            <h3>Quick Sets</h3>
+            <button onclick="sendCommand('off 0 on 5 done 5')">💨 Short Burst (5s)</button>
+            <button onclick="sendCommand('off 0 on 20 done 5')">🌫️ Long Fog (20s)</button>
+            <br>
+            <button onclick="sendCommand('off 0.1 on 0.1 done 0.1')">🛑 Stop / Reset</button>
+        </div>
+
+        <div class="control-group">
+            <h3>Device Log</h3>
+            <div id="log">Waiting for connection...</div>
+            <button onclick="document.getElementById('log').innerHTML = ''" style="font-size:12px; padding:5px;">Clear Log</button>
+        </div>
+    </div>
+
+    <script>
+        // Nordic UART Service UUIDs (Standard for Adafruit Bluefruit)
+        const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+        const CHAR_RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'; // Write to device
+        const CHAR_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'; // Notify from device
+
+        let bluetoothDevice;
+        let rxCharacteristic; // For writing
+        let txCharacteristic; // For reading
+
+        const connectBtn = document.getElementById('connectBtn');
+        const statusText = document.getElementById('statusText');
+        const statusDot = document.getElementById('statusDot');
+        const logDiv = document.getElementById('log');
+
+        connectBtn.addEventListener('click', connectToDevice);
+
+        async function connectToDevice() {
+            try {
+                log("Requesting Bluetooth Device...");
+                
+                // ค้นหา device ชื่อ TiggerSmart หรือที่มี UART Service
+                bluetoothDevice = await navigator.bluetooth.requestDevice({
+                    filters: [{ name: 'TiggerSmart' }],
+                    optionalServices: [SERVICE_UUID]
+                });
+
+                bluetoothDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+                log("Connecting to GATT Server...");
+                const server = await bluetoothDevice.gatt.connect();
+
+                log("Getting Service...");
+                const service = await server.getPrimaryService(SERVICE_UUID);
+
+                log("Getting Characteristics...");
+                rxCharacteristic = await service.getCharacteristic(CHAR_RX_UUID);
+                txCharacteristic = await service.getCharacteristic(CHAR_TX_UUID);
+
+                // เริ่มรับข้อมูล (Notify)
+                await txCharacteristic.startNotifications();
+                txCharacteristic.addEventListener('characteristicvaluechanged', handleNotifications);
+
+                // Update UI
+                statusText.innerText = "Connected";
+                statusDot.classList.add("connected");
+                connectBtn.innerText = "Disconnect";
+                connectBtn.onclick = disconnectDevice;
+                connectBtn.style.backgroundColor = "#dc3545";
+                
+                log(">> Connected successfully!");
+
+            } catch (error) {
+                log("Error: " + error);
+            }
+        }
+
+        function disconnectDevice() {
+            if (bluetoothDevice && bluetoothDevice.gatt.connected) {
+                bluetoothDevice.gatt.disconnect();
+            }
+        }
+
+        function onDisconnected() {
+            statusText.innerText = "Disconnected";
+            statusDot.classList.remove("connected");
+            connectBtn.innerText = "🔍 Connect Bluetooth";
+            connectBtn.onclick = connectToDevice;
+            connectBtn.style.backgroundColor = "#007bff";
+            log(">> Device Disconnected");
+        }
+
+        async function sendCommand(cmd) {
+            if (!rxCharacteristic) {
+                log("Not connected!");
+                return;
+            }
+            try {
+                // ส่งค่าไปเป็น String
+                let encoder = new TextEncoder();
+                // Arduino โค้ดใหม่บอกไม่ต้องใช้ \n แต่ใส่ไปก็ไม่เสียหาย หรือจะส่งเพียวๆ ก็ได้
+                // ในที่นี้ส่งเพียวๆ เพราะโค้ด Arduino ตัดคำสั่งด้วยเวลา (250ms silence)
+                await rxCharacteristic.writeValueWithoutResponse(encoder.encode(cmd));
+                log(`[SENT]: ${cmd}`);
+            } catch (error) {
+                log("Send Error: " + error);
+            }
+        }
+
+        function sendCustomCmd() {
+            const cmd = document.getElementById('cmdInput').value;
+            sendCommand(cmd);
+        }
+
+        function handleNotifications(event) {
+            let value = event.target.value;
+            let decoder = new TextDecoder('utf-8');
+            let text = decoder.decode(value);
+            
+            // แสดงผลลัพธ์ที่มาจาก Arduino (เช่น Battery status)
+            // ใช้ append เพื่อไม่ให้ลบของเก่า
+            log(`[RX]: ${text.trim()}`);
+        }
+
+        function log(message) {
+            const time = new Date().toLocaleTimeString();
+            logDiv.innerHTML += `<div>[${time}] ${message}</div>`;
+            logDiv.scrollTop = logDiv.scrollHeight; // Auto scroll to bottom
+        }
+    </script>
+</body>
+</html>
